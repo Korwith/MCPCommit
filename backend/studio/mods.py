@@ -110,11 +110,18 @@ def obf_map(base, side):
         for f in os.listdir(logs):
             if 'reob' not in f:
                 continue
+            # MCP 4.x logs its renames as "CL: <deobfuscated> <obfuscated>" (the .srg order reversed), one log per
+            # side; a class the mod added loses its package there (net/minecraft/src/X -> X)
+            log_side = 'minecraft_server' if f.startswith('server') else 'minecraft' if f.startswith('client') else None
             with open(os.path.join(logs, f), encoding='latin-1') as fh:
                 for line in fh:
                     mm = _OUTPUTTED.search(line)
                     if mm and mm.group(2) == side:
                         m[mm.group(1)] = mm.group(3)
+                        continue
+                    mm = _CL.match(line)
+                    if mm and log_side == side and '/' in mm.group(1):
+                        m[mm.group(1)] = mm.group(2)
     return m
 
 
