@@ -355,6 +355,32 @@ def input_jar(cfg, pack, side):
     return merged
 
 
+WINE_STAND_IN = '''#!/bin/sh
+# MCPCommit: MCP 5.x/6.x scripts check for wine (or fernflower) on every command, recompile and reobfuscate
+# included, but only decompiling runs Windows programs. A workspace restored from the CI cache has no wine
+# installed, so this answers that check; anything else run through it fails loudly.
+if [ "$1" = "--version" ]; then
+    echo "wine-stand-in (MCPCommit; decompiling needs the real wine)"
+    exit 0
+fi
+echo "MCPCommit wine stand-in: real wine is needed to run $*" >&2
+exit 1
+'''
+
+
+def add_wine_stand_in(env):
+    """Put a stand-in wine on PATH when there is none (Linux/macOS; after decompile MCP only checks for it)."""
+    if os.name != 'posix' or shutil.which('wine', path=env.get('PATH')):
+        return
+    d = os.path.join(paths.CACHE_DIR, 'wine-stand-in')
+    os.makedirs(d, exist_ok=True)
+    exe = os.path.join(d, 'wine')
+    with open(exe, 'w') as fh:
+        fh.write(WINE_STAND_IN)
+    os.chmod(exe, 0o755)
+    env['PATH'] = d + os.pathsep + env.get('PATH', '')
+
+
 def run_action(meta, action, sides):
     names = [a['name'] for a in workspace.actions(meta)]
     if action not in names:
@@ -363,8 +389,11 @@ def run_action(meta, action, sides):
     cmd = workspace.command_for(meta, action, flags)
     logpath = os.path.join(workspace.ws_dir(meta['id']), 'logs', 'studio-%s.log' % action)
     os.makedirs(os.path.dirname(logpath), exist_ok=True)
+    env = workspace.run_env(meta)
+    if action != 'decompile':
+        add_wine_stand_in(env)
     with group('MCP %s' % action), open(logpath, 'w', encoding='utf-8') as logfile:
-        proc = subprocess.Popen(cmd, cwd=paths.APP_DIR, env=workspace.run_env(meta),
+        proc = subprocess.Popen(cmd, cwd=paths.APP_DIR, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         for raw in proc.stdout:
             line = raw.decode('utf-8', 'replace').rstrip('\r\n')
