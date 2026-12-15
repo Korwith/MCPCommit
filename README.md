@@ -47,6 +47,7 @@ jobs:
 | `exclude` | | Class names or globs (`net/minecraft/src/Tessellator`) compiled but not shipped, e.g. vanilla classes a patch only opens up for compiling. Inner classes follow their outer class |
 | `filename` | `{name}-{version}-mc{minecraft}-{side}.jar` | Name of the mod file; `{name}`, `{version}`, `{minecraft}`, `{side}` are filled in. A `.zip` name suits ModLoader's `mods/` folder |
 | `java` | `8` | JDK major version used in CI |
+| `names` | | Per side: a file of `<searge name> <name>` lines that renames members in the decompiled game, as MCP's renamer does with its CSVs (`func_571_a drawScreen`). For RevEng packs (`a1.1.2`), which name almost nothing; MCPCommit reobfuscates those itself, so its table follows the names |
 | `patched_jar` | `false` | Also produce the whole game jar with the mod installed |
 | `sources_zip` | `true` | Also produce a zip of the mod's changed/new sources |
 | `mcp_url` | archive.org | Download the pack zip from here instead |

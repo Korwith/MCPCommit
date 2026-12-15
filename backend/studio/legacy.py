@@ -574,7 +574,41 @@ def do_recompile(r, sides):
         log('- %s recompiled' % name)
 
 
+def mcp43_retroguard():
+    """MCP 4.3's RetroGuard (runtime/bin/retroguard.jar), which can reobfuscate from an SRG table ("-notch")."""
+    cache = os.path.join(paths.CACHE_DIR, 'legacy-tools')
+    target = os.path.join(cache, 'retroguard-mcp43.jar')
+    if os.path.isfile(target):
+        return target
+    pack = catalog.get('b1.7.3__mcp43')
+    data = catalog.read_member(pack, 'runtime/bin/retroguard.jar') if pack else None
+    if data is None:
+        return None
+    os.makedirs(cache, exist_ok=True)
+    with open(target, 'wb') as fh:
+        fh.write(data)
+    return target
+
+
+def do_reobfuscate_reveng(r, sides):
+    """RevEng 1.4 to 1.6 (the rgs generation) never had a reobfuscation step: see reveng_reobf."""
+    from . import reveng_reobf
+    retroguard = mcp43_retroguard()
+    if not retroguard:
+        raise RuntimeError('reobfuscating needs MCP 4.3 (b1.7.3/mcp43.zip) in the catalog for its RetroGuard')
+    for name in sides:
+        s = r['sides'][name]
+        if not os.path.isdir(s['bin']) or not os.path.isfile(s['jar']):
+            continue
+        log('== Reobfuscating %s ==' % name)
+        cp = [p for p in r['client_cp'].split(os.pathsep) if p] if name == 'client' else [s['jar']]
+        reveng_reobf.reobfuscate(s, name, retroguard, cp, log)
+
+
 def do_reobfuscate(r, sides):
+    if r['gen'] == 'rgs':
+        do_reobfuscate_reveng(r, sides)
+        return
     if r['gen'] != 'mcp2' or not r.get('reobf'):
         warn('this release has no reobfuscation step')
         return
@@ -638,7 +672,7 @@ def actions(meta):
                  {'flag': '--server', 'help': 'only process server', 'kind': 'store_true'}]
     out = []
     for name, label in ACTIONS:
-        if name == 'reobfuscate' and meta['generation'] != 'mcp2':
+        if name == 'reobfuscate' and meta['generation'] not in ('mcp2', 'rgs'):
             continue
         if name == 'reobfuscate' and meta['pack'] in ('mcp20', 'mcp20a', 'mcp21'):
             continue

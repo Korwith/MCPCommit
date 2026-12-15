@@ -701,7 +701,9 @@ def load_translated(filename, namespace):
     namespace.update({k: v for k, v in PY2_BUILTINS.items()})
     namespace.setdefault('__file__', filename)
     namespace.setdefault('__builtins__', builtins)
-    in_package = '.' in (namespace.get('__name__') or '')
+    # A package's own __init__ (construct, which MCP 2.x's obfuscathon imports) has no dot in its name, but its
+    # implicit relative imports (from core import *) mean its submodules all the same.
+    in_package = '.' in (namespace.get('__name__') or '') or os.path.basename(filename) == '__init__.py'
     exec(compile_translated(filename, in_package), namespace)
 
 

@@ -144,6 +144,7 @@ class Config(object):
         self.libraries = self._side_paths('libraries', many=True)
         self.patches = self._side_paths('patches', many=True)
         self.resources = self._side_paths('resources')
+        self.names = self._side_paths('names')
         exclude = r.get('exclude') or []
         self.exclude = [exclude] if isinstance(exclude, str) else list(exclude)
         self.jar_mods = {}
@@ -265,9 +266,17 @@ class Config(object):
             for u in remote:
                 h.update(u.encode('utf-8'))
             mods_hash = h.hexdigest()[:12]
+        names = self.names_hash()
+        if names:
+            mods_hash += '-n' + names
         with open(__file__, 'rb') as fh:
             tool = hashlib.sha1(fh.read()).hexdigest()[:8]
         return 'omnimcp-ws-%s-%s-java%d-%s-%s' % (self.pack_id, '+'.join(self.sides), self.java, mods_hash, tool)
+
+    def names_hash(self):
+        """A short hash of the "names" files (empty without any): the decompiled sources depend on them."""
+        files = [self.names[side] for side in self.sides if side in self.names]
+        return hashlib.sha1(sha1_files(files).encode('utf-8')).hexdigest()[:12] if files else ''
 
 
 # phase 1: prepare
@@ -292,6 +301,11 @@ def ensure_pack(cfg):
     pack = catalog.get(cfg.pack_id)
     if not pack:
         fail('could not read MCP pack %s' % cfg.pack_id)
+    reobf_pack = os.path.join(catalog.PACKZIPS, 'b1.7.3', 'mcp43.zip')
+    if pack['generation'] == 'rgs' and not os.path.isfile(reobf_pack):
+        # RevEng has no reobfuscation: MCPCommit's (studio/reveng_reobf.py) runs MCP 4.3's RetroGuard
+        download(ARCHIVE + urllib.parse.quote('minecraftcoderpack/b1.7.3/mcp43.zip', safe=''), reobf_pack)
+        catalog.build(log)
     tools_pack = os.path.join(catalog.PACKZIPS, 'b1.5._01', 'mcp212.zip')
     if pack['engine'] == 'legacy' and not os.path.isfile(tools_pack):
         # batch-era packs borrow jadretro and the renamer from MCP 2.12
@@ -410,7 +424,7 @@ def decompile(cfg, pack):
     jdk = current_jdk(cfg)
     if os.path.isfile(os.path.join(d, workspace.META)) and os.path.isfile(os.path.join(d, mods.BASELINE)):
         meta = workspace.load(WS_ID)
-        if meta.get('pack_id') == cfg.pack_id:
+        if meta.get('pack_id') == cfg.pack_id and meta.get('names_hash', '') == cfg.names_hash():
             workspace.set_jdk(meta, jdk['home'])
             log('decompiled workspace restored from cache (%s); skipping decompile' % cfg.pack_id)
             return meta
@@ -427,9 +441,57 @@ def decompile(cfg, pack):
         root = mods._first_dir(d, mods.SOURCE_DIRS, SIDE_DIR[side])
         if not root or not any(True for _ in mods._walk(os.path.join(d, root), '.java')):
             fail('decompile produced no %s sources' % side)
+    apply_names(cfg, meta)
     mods.snapshot(meta, log)
     save_pristine(meta)
     return meta
+
+
+SEARGE_NAME = re.compile(r'^(field|func)_\d+_\w+$')
+
+
+def apply_names(cfg, meta):
+    """
+    "names": per side, a file of "<searge name> <name>" lines that renames members in the decompiled game, as MCP's
+    renamer does with its CSVs: for packs that leave members unnamed (RevEng), so a mod can use the names a later MCP
+    gave them. Searge names are unique (func_571_a is one method), so whole words are renamed safely. Only where
+    MCPCommit writes the reobfuscation table itself (RevEng: studio/reveng_reobf.py reads the copy kept in
+    conf/<side>_names.txt), since MCP's own tables know only the pack's names.
+    """
+    if not cfg.names:
+        return
+    if meta.get('generation') != 'rgs':
+        fail('"names" works only with RevEng 1.4-1.6 packs (MCPCommit reobfuscates those itself)')
+    d = workspace.ws_dir(meta['id'])
+    with group('Names'):
+        for side in cfg.sides:
+            if side not in cfg.names:
+                continue
+            table = {}
+            with open(cfg.names[side], encoding='utf-8') as fh:
+                for n, line in enumerate(fh, 1):
+                    line = line.split('#', 1)[0].split()
+                    if not line:
+                        continue
+                    if len(line) != 2 or not SEARGE_NAME.match(line[0]):
+                        fail('%s:%d: not "<searge name> <name>"' % (cfg.names[side], n))
+                    table[line[0]] = line[1]
+            pattern = re.compile(r'\b(%s)\b' % '|'.join(re.escape(k) for k in sorted(table, key=len, reverse=True)))
+            root = os.path.join(d, mods._first_dir(d, mods.SOURCE_DIRS, SIDE_DIR[side]))
+            changed = 0
+            for rel, full in mods._walk(root, '.java'):
+                with open(full, encoding='latin-1', newline='') as fh:
+                    text = fh.read()
+                new = pattern.sub(lambda m: table[m.group(1)], text)
+                if new != text:
+                    with open(full, 'w', encoding='latin-1', newline='') as fh:
+                        fh.write(new)
+                    changed += 1
+            os.makedirs(os.path.join(d, 'conf'), exist_ok=True)
+            shutil.copyfile(cfg.names[side], os.path.join(d, 'conf', '%s_names.txt' % side))
+            log('%s: %d names applied in %d sources' % (side, len(table), changed))
+    meta['names_hash'] = cfg.names_hash()
+    workspace.save(meta)
 
 
 PRISTINE = os.path.join('.workbench', 'pristine-{side}.zip')
@@ -622,6 +684,34 @@ def package(cfg, meta, pack, out_dir):
     return produced
 
 
+def write_mcp2_obf_lists(meta):
+    """
+    MCP 2.x reobfuscates only the classes named in conf/client_obfuscation.txt (and server_obfuscation.txt), which
+    its users filled in by hand, new classes included ("MyNewAwesomeClass"). Writes the mod's: every changed or added
+    source's class and its inner classes as compiled, by their deobfuscated names (net/minecraft/src/KirSkins$Player
+    is listed as KirSkins$Player, as the pack's own example lists Block).
+    """
+    if meta.get('generation') != 'mcp2':
+        return
+    base = workspace.ws_dir(meta['id'])
+    for st in mods.status(meta)['sides']:
+        bin_rel = mods._first_dir(base, mods.BIN_DIRS, st['side'])
+        names = []
+        for p in st['changed'] + st['added']:
+            cls = p[:-5]
+            names.append(cls)
+            d = os.path.join(base, bin_rel, os.path.dirname(cls)) if bin_rel else None
+            stem = os.path.basename(cls) + '$'
+            if d and os.path.isdir(d):
+                names += sorted(os.path.join(os.path.dirname(cls), f[:-6]).replace(os.sep, '/')
+                                for f in os.listdir(d) if f.startswith(stem) and f.endswith('.class'))
+        listed = [n[len('net/minecraft/src/'):] if n.startswith('net/minecraft/src/') else n for n in names]
+        path = os.path.join(base, 'conf', '%s_obfuscation.txt' % st['label'])
+        with open(path, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(''.join(n + '\n' for n in listed))
+        log('%s: %d classes to reobfuscate -> conf/%s' % (st['label'], len(listed), os.path.basename(path)))
+
+
 def build(cfg, pack, out_dir):
     meta = workspace.load(WS_ID)
     meta['name'] = cfg.name
@@ -629,6 +719,7 @@ def build(cfg, pack, out_dir):
     reset_sources(meta)
     overlay(cfg, meta)
     run_action(meta, 'recompile', cfg.sides)
+    write_mcp2_obf_lists(meta)
     if not run_action(meta, 'reobfuscate', cfg.sides) and meta.get('generation') != 'reveng':
         fail('MCP %s (%s) has no Reobfuscate step; pick a newer MCP pack for %s'
              % (meta['mcp_version'], meta['pack'], cfg.minecraft))

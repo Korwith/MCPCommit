@@ -104,6 +104,18 @@ def obf_map(base, side):
                 mm = _CL.match(line)
                 if mm:
                     m.setdefault(mm.group(2), mm.group(1))
+    # MCP 2.x has no SRG: its reobfuscation table (conf/minecraft_rev.saffx) lists "[CLASSES]" as
+    # "<package>/<deobfuscated> <obfuscated>"
+    saffx = os.path.join(base, 'conf', '%s_rev.saffx' % side)
+    if os.path.isfile(saffx):
+        section = None
+        with open(saffx, encoding='latin-1') as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) == 1 and parts[0].startswith('['):
+                    section = parts[0]
+                elif section == '[CLASSES]' and len(parts) == 2 and '/' in parts[0]:
+                    m.setdefault(parts[0], parts[1])
     # MCP 3-7 log each class written by Reobfuscate; that is the ground truth when present
     logs = os.path.join(base, 'logs')
     if os.path.isdir(logs):
@@ -189,6 +201,10 @@ def _side_status(base, side, baseline, generation=None):
         for n in names:
             obf = _obf_name(n, mapping)
             found = reobf_root and os.path.isfile(os.path.join(reobf_root, obf + '.class'))
+            if not found and reobf_root and obf.startswith('net/minecraft/src/') and os.path.isfile(
+                    os.path.join(reobf_root, obf[len('net/minecraft/src/'):] + '.class')):
+                # MCP 2.x writes a class the mod added without its package (strip_package in its table)
+                obf, found = obf[len('net/minecraft/src/'):], True
             entry = {'source': p, 'class': n, 'obf': obf}
             if found:
                 classes.append(entry)
