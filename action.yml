@@ -72,6 +72,9 @@ runs:
       shell: bash
       run: |
         sudo dpkg --add-architecture i386
+        # The runner image ships Microsoft's apt repository, which can break apt-get update (403, unsigned);
+        # wine comes from Ubuntu's own archive, so drop it.
+        sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
         sudo apt-get update -qq
         sudo apt-get install -y -qq --no-install-recommends wine wine64 wine32:i386 > /dev/null
         WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=-all wineboot -i || true
