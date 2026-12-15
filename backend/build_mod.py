@@ -4,6 +4,7 @@
 import argparse
 import fnmatch
 import hashlib
+import http.client
 import json
 import re
 import os
@@ -108,7 +109,8 @@ def download(url, dest):
                 shutil.copyfileobj(resp, out, 1 << 20)
             os.replace(dest + '.part', dest)
             return dest
-        except OSError as ex:
+        except (OSError, http.client.HTTPException) as ex:
+            # archive.org sometimes cuts a download short (IncompleteRead, an HTTPException, not an OSError)
             if attempt == 3:
                 raise
             log('  retrying after %s' % ex)
