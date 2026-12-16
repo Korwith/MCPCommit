@@ -46,6 +46,28 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
+    # The MCP pack zips (and the extra packs some generations borrow tools from) never change, but archive.org is
+    # slow and flaky; without this, "prepare" downloaded them in every job of every run, even on a workspace cache hit.
+    - id: packs
+      name: MCP pack cache key
+      shell: bash
+      env:
+        OMNIMCP_CONFIG: ${{ inputs.config }}
+      run: |
+        python - <<'EOF' >> "$GITHUB_OUTPUT"
+        import hashlib, json, os
+        with open(os.environ['OMNIMCP_CONFIG'], encoding='utf-8') as fh:
+            c = json.load(fh)
+        what = '%s|%s|%s' % (c.get('minecraft'), c.get('mcp') or '', c.get('mcp_url') or '')
+        print('key=omnimcp-packs-v1-%s' % hashlib.sha1(what.encode('utf-8')).hexdigest()[:12])
+        EOF
+
+    - name: Restore MCP packs
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/omnimcp/cache/packzips
+        key: ${{ steps.packs.outputs.key }}
+
     - id: prepare
       name: Pick MCP release
       shell: bash

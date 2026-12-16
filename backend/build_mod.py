@@ -44,6 +44,13 @@ PACK_INDEX = {
     '1.9': ['mcp924-beta1'], '1.9.4': ['mcp928'], '1.10.2': ['mcp931'], '1.11.2': ['mcp937'],
     '1.12': ['mcp940'],
 }
+# Part of the CI cache key of the decompiled workspace. Bump it when a change alters what "decompile" leaves in the
+# workspace (decompile, apply_names, mods.snapshot, save_pristine, studio/workspace.py, legacy.py, the MCP runner) or
+# what "build" expects to find there. Anything else (downloads, recompile, reobfuscation, packaging) needs no bump.
+# The key used to hash this whole file instead, so every edit, even to the download retries, threw away the
+# workspace of every version and made the next run decompile all of them again (with wine, 5-15 min a job).
+WORKSPACE_FORMAT = 1
+
 # generations whose decompiler is JAD, a Windows program run through wine
 JAD_GENERATIONS = {'reveng', 'rgs', 'mcp2', 'mcp3', 'mcp5', 'mcp6'}
 
@@ -99,20 +106,34 @@ def sha1_files(files):
     return h.hexdigest()[:12]
 
 
+# One attempt may take this long. The socket timeout only catches a stalled connection: a slow archive.org node
+# that keeps trickling bytes would otherwise hold a CI job for an hour; a retry usually lands on a faster one.
+DOWNLOAD_ATTEMPT_SECONDS = 300
+DOWNLOAD_ATTEMPTS = 5
+
+
 def download(url, dest):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     log('download %s' % url)
     req = urllib.request.Request(url, headers={'User-Agent': gamefiles.USER_AGENT})
-    for attempt in range(4):
+    for attempt in range(DOWNLOAD_ATTEMPTS):
+        start = time.monotonic()
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp, open(dest + '.part', 'wb') as out:
-                shutil.copyfileobj(resp, out, 1 << 20)
+            with urllib.request.urlopen(req, timeout=60) as resp, open(dest + '.part', 'wb') as out:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    if time.monotonic() - start > DOWNLOAD_ATTEMPT_SECONDS:
+                        raise TimeoutError('too slow: %d MiB in %d s' % (out.tell() >> 20, DOWNLOAD_ATTEMPT_SECONDS))
             os.replace(dest + '.part', dest)
+            log('  %d KiB in %.0f s' % (os.path.getsize(dest) >> 10, time.monotonic() - start))
             return dest
         except (OSError, http.client.HTTPException) as ex:
             # archive.org sometimes cuts a download short (IncompleteRead, an HTTPException, not an OSError)
-            if attempt == 3:
-                raise
+            if attempt == DOWNLOAD_ATTEMPTS - 1:
+                fail('download of %s failed after %d attempts: %s' % (url, DOWNLOAD_ATTEMPTS, ex))
             log('  retrying after %s' % ex)
             time.sleep(5 * (attempt + 1))
 
@@ -271,9 +292,8 @@ class Config(object):
         names = self.names_hash()
         if names:
             mods_hash += '-n' + names
-        with open(__file__, 'rb') as fh:
-            tool = hashlib.sha1(fh.read()).hexdigest()[:8]
-        return 'omnimcp-ws-%s-%s-java%d-%s-%s' % (self.pack_id, '+'.join(self.sides), self.java, mods_hash, tool)
+        return 'omnimcp-ws-%s-%s-java%d-%s-f%d' % (self.pack_id, '+'.join(self.sides), self.java, mods_hash,
+                                                   WORKSPACE_FORMAT)
 
     def names_hash(self):
         """A short hash of the "names" files (empty without any): the decompiled sources depend on them."""
