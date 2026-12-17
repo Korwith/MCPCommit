@@ -605,6 +605,38 @@ def do_reobfuscate_reveng(r, sides):
         reveng_reobf.reobfuscate(s, name, retroguard, cp, log)
 
 
+OBF_ANCHOR = "                #We create a set of potential candidates\n"
+OBF_FIX = OBF_ANCHOR + """\
+                candidate_list = [i for i in mappingtable[member_key].keys() if i.split('/')[-1] == member.split('/')[-1]]
+                #MCPCommit: a field of a class the game doesn't have (a mod's own) may only take the name of a game
+                #field it inherits; matching by bare name renamed a mod's "name" and "description" fields both to
+                #"a" (InventoryLargeChest.name, UnexpectedThrowable.description): ClassFormatError, duplicate field.
+                if member_key == 'Field' and member_class not in mappingtable['Class']:
+                    _own = set()
+                    for _anc in self.get_ancestors(member_class):
+                        _own.add(_anc)
+                        if _anc in self.classlist:
+                            _own.update(self.get_interfaces(_anc))
+                    candidate_list = [i for i in candidate_list if '/'.join(i.split('/')[:-1]) in _own]
+"""
+OBF_FIX_MARK = '#MCPCommit: a field of a class the game'
+
+
+def fix_obfuscathon(tp):
+    """Patch MCP 2.x's def_project.py (obfuscathon's member matcher) in place; see OBF_FIX."""
+    path = os.path.join(tp, 'def_project.py')
+    with open(path, encoding='latin-1') as fh:
+        text = fh.read().replace('\r\n', '\n')
+    if OBF_FIX_MARK in text:
+        return
+    old = OBF_ANCHOR + "                candidate_list = [i for i in mappingtable[member_key].keys() if i.split('/')[-1] == member.split('/')[-1]]\n"
+    if old not in text:
+        warn('%s: member matcher not recognised, mod members may be misnamed on reobfuscation' % path)
+        return
+    with open(path, 'w', encoding='latin-1') as fh:
+        fh.write(text.replace(old, OBF_FIX))
+
+
 def do_reobfuscate(r, sides):
     if r['gen'] == 'rgs':
         do_reobfuscate_reveng(r, sides)
@@ -613,6 +645,7 @@ def do_reobfuscate(r, sides):
         warn('this release has no reobfuscation step')
         return
     tp = tools_python_dir()
+    fix_obfuscathon(tp)
     for name in sides:
         s = r['sides'][name]
         if not os.path.isdir(s['bin']):
