@@ -18,7 +18,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from studio import catalog, gamefiles, javaenv, mods, paths, workspace  # noqa: E402
+from studio import catalog, derived, gamefiles, javaenv, mods, paths, workspace  # noqa: E402
 
 WS_ID = 'mod'
 SIDE_DIR = {'client': 'minecraft', 'server': 'minecraft_server'}
@@ -41,6 +41,7 @@ PACK_INDEX = {
     '13w05b': ['mcp734'], '13w09c': ['mcp739'], '1.5': ['mcp742'], '1.5.1': ['mcp744'],
     '1.5.2': ['mcp751'], '1.6.1': ['mcp803'], '1.6.2': ['mcp804', 'mcp805'], '1.6.4': ['mcp811'],
     '1.7.2': ['mcp903'], '1.7.10': ['mcp908'], '1.8': ['mcp910-pre1'], '1.8.8': ['mcp918'],
+    '1.8.9': ['mcp918'],  # not in the archive: MCPCommit makes it from 1.8.8's (studio/derived.py)
     '1.9': ['mcp924-beta1'], '1.9.4': ['mcp928'], '1.10.2': ['mcp931'], '1.11.2': ['mcp937'],
     '1.12': ['mcp940'],
 }
@@ -289,6 +290,8 @@ class Config(object):
             for u in remote:
                 h.update(u.encode('utf-8'))
             mods_hash = h.hexdigest()[:12]
+        if derived.base_of(self.folder, self.pack):
+            mods_hash += '-d' + derived.edits_hash(self.folder, self.pack)
         names = self.names_hash()
         if names:
             mods_hash += '-n' + names
@@ -304,10 +307,20 @@ class Config(object):
 # phase 1: prepare
 
 def ensure_pack(cfg):
-    pack = catalog.get(cfg.pack_id)
-    if pack and os.path.isfile(pack['zip']):
-        return pack
+    base = derived.base_of(cfg.folder, cfg.pack)
     dest = os.path.join(catalog.PACKZIPS, cfg.folder, cfg.pack + '.zip')
+    pack = catalog.get(cfg.pack_id)
+    if pack and os.path.isfile(pack['zip']) and (not base or derived.is_current(cfg.folder, cfg.pack, dest)):
+        return pack
+    if base and not derived.is_current(cfg.folder, cfg.pack, dest):
+        base_zip = os.path.join(catalog.PACKZIPS, base[0], base[1] + '.zip')
+        if not os.path.isfile(base_zip):
+            if cfg.mcp_url:
+                fail('mcp_url: %s %s is made from %s %s, so give no mcp_url' % (cfg.folder, cfg.pack, base[0], base[1]))
+            download(ARCHIVE + urllib.parse.quote('minecraftcoderpack/%s/%s.zip' % base, safe=''), base_zip)
+        log('making %s %s from %s %s (%s)' % (cfg.folder, cfg.pack, base[0], base[1],
+                                              os.path.relpath(derived.edits_file(cfg.folder, cfg.pack), paths.APP_DIR)))
+        derived.make(cfg.folder, cfg.pack, base_zip, dest)
     if not os.path.isfile(dest):
         url = cfg.mcp_url or ARCHIVE + urllib.parse.quote('minecraftcoderpack/%s/%s.zip' % (cfg.folder, cfg.pack),
                                                             safe='')
